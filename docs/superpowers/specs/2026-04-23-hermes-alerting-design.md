@@ -681,7 +681,8 @@ CREATE TABLE paper_trades (
     gross_pnl           REAL,
     net_pnl             REAL,
     evidence_json       TEXT NOT NULL,
-    FOREIGN KEY(alert_id) REFERENCES alerts(id)
+    FOREIGN KEY(alert_id) REFERENCES alerts(id),
+    UNIQUE(alert_id, token_id, direction)
 );
 
 CREATE TABLE paper_markouts (
@@ -692,9 +693,16 @@ CREATE TABLE paper_markouts (
     mark_price     REAL NOT NULL,
     gross_pnl      REAL NOT NULL,
     net_pnl        REAL NOT NULL,
-    FOREIGN KEY(paper_trade_id) REFERENCES paper_trades(id)
+    FOREIGN KEY(paper_trade_id) REFERENCES paper_trades(id),
+    UNIQUE(paper_trade_id, horizon_secs)
 );
 ```
+
+Paper-trading writes must use idempotent upsert semantics:
+
+- Creating a paper trade uses `(alert_id, token_id, direction)` as the idempotency key. If publication or replay sees the same source event again, Hermes updates the existing row instead of inserting a second simulated entry.
+- Recording a markout uses `(paper_trade_id, horizon_secs)` as the idempotency key. If a timer fires twice after Redis restoration, service restart, or retry, Hermes updates the existing horizon row instead of double-counting it.
+- Reports must aggregate from these unique rows only; duplicate source events are operational retries, not additional trading opportunities.
 
 ---
 
@@ -907,6 +915,7 @@ Hermes should degrade to `no alert` by default.
 - if Redis is unavailable at startup, fail fast
 - if Telegram fails, persist the unsent alert and retry
 - if paper-trading fill data is missing, mark the simulated trade `not_evaluated` rather than guessing
+- paper-trading creation and markout writes are idempotent; retry/replay paths must upsert by their unique keys rather than insert duplicate rows
 
 ---
 
@@ -920,6 +929,7 @@ Hermes should degrade to `no alert` by default.
 - positioning inference under trade-flow and OI changes
 - paper fill model under full fill, partial fill, no depth, fee-enabled, and high-slippage cases
 - paper markout scheduling and net PnL calculation
+- paper-trade and markout idempotency under duplicate event delivery
 - cooldown and veto rules
 
 ### Integration Tests
@@ -931,6 +941,7 @@ Hermes should degrade to `no alert` by default.
 - fallback from WebSocket to REST
 - alert publication creates a paper-trade evaluation record when enabled
 - non-actionable depth suppresses simulated fill but preserves the alert record
+- repeated alert publication or restored markout timers do not duplicate paper-trading rows
 
 ### Replay Tests
 
