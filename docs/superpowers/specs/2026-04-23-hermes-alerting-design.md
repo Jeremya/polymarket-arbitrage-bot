@@ -237,6 +237,8 @@ Hermes uses public Polymarket endpoints only:
 - **Market WebSocket** - real-time order book and top-of-book events
 - **Data API** - public trades, holder data, open interest, user activity where available
 
+**CLOB WebSocket auth note:** The Polymarket CLOB WebSocket `market` channel (orderbook updates, price changes, trades) is public — no authentication required for subscriptions. The `user` channel requires L2 credentials. Phase 1 uses only the `market` channel. If the WebSocket connection is unavailable or drops, `clob_ws.py` falls back to polling `GET /book?token_id=` via REST automatically. The REST path is not a degraded mode — it is a fully supported fallback that should be tested independently.
+
 ### News Sources
 
 Phase 1 uses a small curated set of free public feeds via pluggable adapters:
@@ -251,13 +253,15 @@ The news layer is intentionally narrow. It is a lag detector, not a general-purp
 
 Hermes starts with a curated wallet list stored in versioned config, not in code.
 
-Seed candidates can come from:
+**Bootstrap procedure** (run once before first deployment, rebuild weekly):
 
-- public Polymarket profiles and leaderboards
-- public strategy threads and community references
-- manual review of repeated market participation patterns
+1. Pull top-200 wallets from `data-api.polymarket.com/leaderboards`
+2. Filter to wallets with ≥ 50 resolved markets and ≥ 65% accuracy
+3. For each surviving wallet, manually review at least 10 recent trades: look for pattern quality (clear edge, not martingale noise)
+4. Write survivors to `config/curated_wallets.yaml` with `address`, `win_rate`, `resolved_count`, and a `tag` (e.g., `sports-edge`, `geopolitics`, `news-front-runner`)
+5. Rebuild weekly — leaderboard accuracy shifts, and wallets that survive one week may not survive the next
 
-Wallets stay in the seed list only if they survive review. Raw leaderboard rank is insufficient.
+Wallets stay in the seed list only if they survive review. Raw leaderboard rank is insufficient. A wallet at #7 with 42% true win rate and $2.68M of unrealized losses (like the `rn1` example from the source article) should be explicitly excluded, not included.
 
 ---
 
@@ -461,6 +465,16 @@ An alert is vetoed if:
 - market quality drops below minimum thresholds
 - the news layer is outdated by the time the third confirming layer arrives
 
+### Partial-Layer Early Operation
+
+Layers 3 (news) and 4 (positioning) are the hardest to implement and tune. During the initial build period — before all four layers are live — Hermes operates in a reduced mode:
+
+- **Layers 1 + 2 only (order book + wallets):** gate requires `2-of-2` alignment, score threshold raised to `85+` to compensate for fewer inputs. Alerts are tagged `[HERMES-PARTIAL]` in Telegram so recipients know the full signal stack is not yet active.
+- **Layers 1 + 2 + 3 or 1 + 2 + 4:** gate requires `3-of-3` on available layers, normal thresholds apply, alerts tagged `[HERMES-3L]`.
+- **All four layers live:** normal `3-of-4` gate, normal thresholds, alerts tagged `[HERMES]`.
+
+This means Hermes is useful from day one without waiting for news mapping and positioning inference to be fully calibrated.
+
 ### Cooldowns
 
 Per-market cooldowns suppress repetitive noise:
@@ -571,26 +585,46 @@ Rules:
 ## Configuration
 
 ```bash
+# Timing
 POLL_INTERVAL_SECS=60
 SNAPSHOT_INTERVAL_SECS=180
 ALIGNMENT_WINDOW_SECS=600
+
+# Alert thresholds
 STANDARD_ALERT_THRESHOLD=75
 CRITICAL_ALERT_THRESHOLD=85
 MARKET_COOLDOWN_SECS=1800
 CRITICAL_COOLDOWN_SECS=900
+
+# Market quality gate
 MIN_RECENT_TRADES=20
 MAX_SPREAD_PCT=0.08
 MIN_VISIBLE_DEPTH=250
+
+# Rate limits — prevents hitting Polymarket API limits under load
+MAX_CONCURRENT_CLOB_REQUESTS=10   # parallel CLOB book fetches per cycle
+MAX_CONCURRENT_DATA_REQUESTS=5    # parallel Data API calls per cycle
+REQUEST_TIMEOUT_SECS=10           # per-request timeout for all HTTP calls
+RETRY_BACKOFF_BASE_SECS=5         # exponential backoff base for failed requests
+
+# Storage
 REDIS_URL=redis://localhost:6379/0
 SQLITE_PATH=hermes.db
+
+# Notifications
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
+
+# Config files
 NEWS_SOURCES_PATH=config/news_feeds.yaml
 CURATED_WALLETS_PATH=config/curated_wallets.yaml
+
 LOG_LEVEL=INFO
 ```
 
 `SNAPSHOT_INTERVAL_SECS=180` preserves the approved three-minute cadence.
+
+`MAX_CONCURRENT_CLOB_REQUESTS` and `MAX_CONCURRENT_DATA_REQUESTS` are enforced via `asyncio.Semaphore` inside the respective collectors. Polymarket's documented rate limits apply per endpoint family — staying under 10 concurrent CLOB requests and 5 concurrent Data API requests is conservative and safe for a universe of hundreds of markets.
 
 ---
 
@@ -637,6 +671,47 @@ poly-arbitrage-bot/
     ├── test_cooldowns.py
     └── test_telegram_format.py
 ```
+
+---
+
+## Build Order
+
+Hermes has four signal layers and several cross-cutting components. Building everything in parallel risks producing a system where nothing works end-to-end. The recommended order:
+
+**Milestone 1 — Skeleton + Order Book layer**
+- Universe manager (Gamma API market list, tier classification, quality gate)
+- CLOB collector (WebSocket with REST fallback)
+- Order book signal worker
+- Alignment engine wired for `1-of-1` (order book only)
+- Alert publisher (Telegram) + SQLite writer
+- Redis hot state
+- `[HERMES-PARTIAL]` alerts firing end-to-end
+
+At the end of Milestone 1, Hermes is running live and alerting on order book signals alone. This validates the entire pipeline: data in, alert out, everything logged.
+
+**Milestone 2 — Wallet layer**
+- Data API collector
+- Wallet signal worker
+- Wallet seed list bootstrapped (top-200 filtered to ≥50 resolved, ≥65% accuracy)
+- Alignment engine updated to `2-of-2` with raised threshold (`85+`)
+- `[HERMES-PARTIAL]` alerts now require both layers
+
+At the end of Milestone 2, the two most tractable layers are live. This is a usable product.
+
+**Milestone 3 — Positioning layer**
+- Trades/OI collector via Data API
+- Positioning signal worker (taker flow, OI delta, holder concentration)
+- Alignment engine updated to `3-of-3` gate or `2-of-3` → `[HERMES-3L]` tag
+- Replay test harness wired up and first threshold tuning pass done
+
+**Milestone 4 — News layer + full alignment**
+- News collector (RSS/Atom feeds, pluggable adapters)
+- Market alias mapping (`config/market_aliases.yaml`)
+- News signal worker
+- Full `3-of-4` alignment gate active
+- `[HERMES]` alerts firing
+
+Each milestone produces a working, deployed system. No milestone depends on the next to be useful.
 
 ---
 
