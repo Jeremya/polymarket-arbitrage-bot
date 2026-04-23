@@ -1,8 +1,10 @@
 # Structural Arbitrage Scanner — Design Spec
 
 **Date:** 2026-04-23
-**Status:** Approved
+**Status:** Superseded
 **Scope:** Phase 1 of the poly-arbitrage-bot — detect YES+NO structural mispricing across all active Polymarket markets. No execution. Log-only.
+
+> Superseded on 2026-04-23 by [2026-04-23-hermes-alerting-design.md](./2026-04-23-hermes-alerting-design.md), which replaces this broad structural-arb scanner with the approved Hermes read-only four-layer alerting design.
 
 ---
 
