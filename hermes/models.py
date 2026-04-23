@@ -12,6 +12,12 @@ class Direction(str, Enum):
     NONE = "none"
 
 
+class PaperStatus(str, Enum):
+    OPEN = "open"
+    NOT_ACTIONABLE_DEPTH = "not_actionable_depth"
+    NOT_EVALUATED = "not_evaluated"
+
+
 @dataclass(frozen=True)
 class OrderBookSnapshot:
     market_id: str
@@ -60,3 +66,34 @@ class LayerSignal:
     strength: Decimal
     observed_at: str
     evidence: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PaperTrade:
+    alert_id: int
+    market_id: str
+    token_id: str
+    direction: Direction
+    requested_notional: Decimal
+    filled_notional: Decimal
+    avg_entry_price: Decimal | None
+    estimated_fee: Decimal
+    estimated_slippage: Decimal
+    status: PaperStatus
+    opened_at: str
+    evidence: dict[str, Any]
+    status_reason: str | None = None
+    closed_at: str | None = None
+    avg_exit_price: Decimal | None = None
+    gross_pnl: Decimal | None = None
+    net_pnl: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class PaperMarkout:
+    paper_trade_id: int
+    horizon_secs: int
+    observed_at: str
+    mark_price: Decimal
+    gross_pnl: Decimal
+    net_pnl: Decimal
