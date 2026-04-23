@@ -49,3 +49,14 @@ class AlertEvent:
     @property
     def paper_trade_key(self) -> tuple[int, str, str]:
         return (self.id, self.token_id, self.direction.value)
+
+
+@dataclass(frozen=True)
+class LayerSignal:
+    market_id: str
+    token_id: str
+    layer: str
+    direction: Direction
+    strength: Decimal
+    observed_at: str
+    evidence: dict[str, Any]
