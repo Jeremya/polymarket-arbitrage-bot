@@ -49,6 +49,41 @@ class SQLiteStore:
                     FOREIGN KEY(paper_trade_id) REFERENCES paper_trades(id),
                     UNIQUE(paper_trade_id, horizon_secs)
                 );
+
+                CREATE TABLE IF NOT EXISTS layer_signals (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market_id     TEXT NOT NULL,
+                    token_id      TEXT NOT NULL,
+                    layer         TEXT NOT NULL,
+                    direction     TEXT NOT NULL,
+                    strength      TEXT NOT NULL,
+                    observed_at   TEXT NOT NULL,
+                    evidence_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS alert_candidates (
+                    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market_id          TEXT NOT NULL,
+                    direction          TEXT NOT NULL,
+                    score              TEXT NOT NULL,
+                    aligned_layers     TEXT NOT NULL,
+                    tag                TEXT NOT NULL,
+                    vetoed             INTEGER NOT NULL,
+                    suppression_reason TEXT,
+                    created_at         TEXT NOT NULL,
+                    evidence_json      TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market_id     TEXT NOT NULL,
+                    severity      TEXT NOT NULL,
+                    direction     TEXT NOT NULL,
+                    score         TEXT NOT NULL,
+                    sent_at       TEXT NOT NULL,
+                    telegram_msg  TEXT NOT NULL,
+                    evidence_json TEXT NOT NULL
+                );
                 """
             )
 
@@ -141,11 +176,75 @@ class SQLiteStore:
             return int(row[0])
 
     def count(self, table: str) -> int:
-        if table not in {"paper_trades", "paper_markouts"}:
+        allowed = {"paper_trades", "paper_markouts", "layer_signals", "alert_candidates", "alerts"}
+        if table not in allowed:
             raise ValueError(f"unsupported table: {table}")
         with self._connect() as conn:
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             return int(row[0])
+
+    def insert_layer_signal(self, signal: "LayerSignal") -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO layer_signals
+                    (market_id, token_id, layer, direction, strength, observed_at, evidence_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    signal.market_id,
+                    signal.token_id,
+                    signal.layer,
+                    signal.direction.value,
+                    str(signal.strength),
+                    signal.observed_at,
+                    json.dumps(signal.evidence, sort_keys=True),
+                ),
+            )
+            return cur.lastrowid
+
+    def insert_alert_candidate(self, candidate: "AlertCandidate") -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO alert_candidates
+                    (market_id, direction, score, aligned_layers, tag, vetoed,
+                     suppression_reason, created_at, evidence_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    candidate.market_id,
+                    candidate.direction.value,
+                    str(candidate.score),
+                    json.dumps(candidate.aligned_layers),
+                    candidate.tag,
+                    int(candidate.vetoed),
+                    candidate.suppression_reason,
+                    candidate.created_at,
+                    json.dumps(candidate.evidence, sort_keys=True),
+                ),
+            )
+            return cur.lastrowid
+
+    def insert_alert(self, alert: "SentAlert") -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO alerts
+                    (market_id, severity, direction, score, sent_at, telegram_msg, evidence_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert.market_id,
+                    alert.severity,
+                    alert.direction.value,
+                    str(alert.score),
+                    alert.sent_at,
+                    alert.telegram_msg,
+                    json.dumps(alert.evidence, sort_keys=True),
+                ),
+            )
+            return cur.lastrowid
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
