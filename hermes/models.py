@@ -97,3 +97,41 @@ class PaperMarkout:
     mark_price: Decimal
     gross_pnl: Decimal
     net_pnl: Decimal
+
+
+@dataclass(frozen=True)
+class Market:
+    condition_id: str       # used as market_id throughout the system
+    slug: str
+    question: str
+    enable_order_book: bool
+    yes_token_id: str       # clobTokenIds[0] from Gamma API
+    no_token_id: str        # clobTokenIds[1] from Gamma API
+    volume_24h: Decimal
+
+
+@dataclass(frozen=True)
+class AlertCandidate:
+    market_id: str
+    token_id: str
+    slug: str
+    question: str
+    direction: Direction
+    score: Decimal          # 0–100, normalized from layer strength
+    aligned_layers: list[str]
+    tag: str                # "HERMES-PARTIAL" in M1
+    vetoed: bool
+    suppression_reason: str | None
+    created_at: str         # ISO 8601
+    evidence: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SentAlert:
+    market_id: str
+    severity: str           # "standard" or "critical"
+    direction: Direction
+    score: Decimal
+    sent_at: str            # ISO 8601
+    telegram_msg: str
+    evidence: dict[str, Any]
